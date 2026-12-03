@@ -124,6 +124,7 @@ pub struct LeoView {
     /// Aspect ratio (width / height) per image, 0.0 while unknown.
     aspects: Vec<f32>,
     icon_size: IconSize,
+    copied_to: Option<PathBuf>,
     /// Dev aid: `LEOVIEW_SCREENSHOT=out.png` saves the app's own frame and quits.
     screenshot_to: Option<PathBuf>,
 }
@@ -183,6 +184,7 @@ impl LeoView {
             scroll_accum: 0.0,
             viewer_center_x: None,
             aspects: Vec::new(),
+            copied_to: None,
             icon_size: cc
                 .storage
                 .and_then(|s| s.get_string(ICON_SIZE_KEY))
@@ -243,6 +245,7 @@ impl LeoView {
     }
 
     fn select(&mut self, idx: Option<usize>) {
+        self.copied_to = None;
         self.selected = idx.filter(|&i| i < self.images.len());
         self.scroll_accum = 0.0;
         let Some(idx) = self.selected else {
@@ -355,7 +358,18 @@ impl LeoView {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        // Don't steal keys from a focused widget (e.g. the slider).
+        // Toolbar buttons can retain focus when an image opens. In the viewer,
+        // Left/Right belong to image navigation unless a dialog or menu is open.
+        if self.selected.is_some()
+            && !self.show_about
+            && self.error.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && let Some(delta) = image_arrow_step(ctx)
+        {
+            self.step(delta);
+            return;
+        }
+        // Other shortcuts still respect focused controls (e.g. the grid slider).
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -565,6 +579,32 @@ impl LeoView {
                 ui.label(RichText::new("LeoView").strong().size(15.0));
                 ui.separator();
                 self.sidebar_toggle(ui);
+                if let Some(index) = self.selected {
+                    if ui
+                        .button("Copy to…")
+                        .on_hover_text("Copy this image to a folder")
+                        .clicked()
+                    {
+                        let source = self.images[index].clone();
+                        if let Some(folder) = rfd::FileDialog::new()
+                            .set_title("Choose a folder to copy the image to")
+                            .set_directory(&self.current_dir)
+                            .pick_folder()
+                        {
+                            self.copied_to = None;
+                            match copy_image_to(&source, &folder) {
+                                Ok(destination) => self.copied_to = Some(destination),
+                                Err(error) => {
+                                    self.error = Some(("Can't copy image", error.to_string()))
+                                }
+                            }
+                        }
+                    }
+                    if let Some(destination) = &self.copied_to {
+                        ui.label("Copied")
+                            .on_hover_text(destination.display().to_string());
+                    }
+                }
                 if self.selected.is_none() {
                     ui.add_space(4.0);
                     ui.separator();
@@ -1247,6 +1287,42 @@ impl eframe::App for LeoView {
 
 // ---- helpers ----
 
+/// Create a new copy without ever overwriting an existing file or the source.
+fn copy_image_to(source: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+    let name = source.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Image has no file name")
+    })?;
+    let destination = folder.join(name);
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)
+        .map_err(|error| {
+            std::io::Error::new(error.kind(), format!("{}: {error}", destination.display()))
+        })?;
+    let result = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    drop(output);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&destination);
+        return Err(error);
+    }
+    Ok(destination)
+}
+
+/// Consume viewer arrows even when a toolbar button owns keyboard focus.
+fn image_arrow_step(ctx: &egui::Context) -> Option<isize> {
+    ctx.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
+            Some(1)
+        } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+            Some(-1)
+        } else {
+            None
+        }
+    })
+}
+
 fn setup_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         let spacing = &mut style.spacing;
@@ -1488,6 +1564,56 @@ fn fit(size: Vec2, bounds: Rect, max_scale: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_preserves_source_and_refuses_existing_destinations() {
+        let root = std::env::temp_dir().join(format!("leoview-copy-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("destination")).unwrap();
+        let source = root.join("image.png");
+        std::fs::write(&source, b"image content").unwrap();
+        let destination = copy_image_to(&source, &root.join("destination")).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"image content");
+        std::fs::write(&destination, b"existing content").unwrap();
+        assert_eq!(
+            copy_image_to(&source, &root.join("destination"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            copy_image_to(&source, &root).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"existing content");
+        assert_eq!(std::fs::read(&source).unwrap(), b"image content");
+        assert!(copy_image_to(&source, &root.join("missing")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn viewer_arrows_work_with_toolbar_focus() {
+        let ctx = egui::Context::default();
+        let button = egui::Id::unique("toolbar-button");
+        for (key, expected) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+            ctx.memory_mut(|memory| memory.request_focus(button));
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                assert_eq!(ui.memory(|memory| memory.focused()), Some(button));
+                assert_eq!(image_arrow_step(ui.ctx()), Some(expected));
+                assert!(!ui.input(|input| input.key_pressed(key)));
+            });
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn icon_size_scales_buttons_and_is_stored_by_name() {
