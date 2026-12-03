@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -127,7 +128,7 @@ pub struct LeoView {
     icon_size: IconSize,
     copied_to: Option<PathBuf>,
     copy_directory: Option<PathBuf>,
-    focus_on_start: bool,
+    startup_focus: Option<StartupFocus>,
     /// Dev aid: `LEOVIEW_SCREENSHOT=out.png` saves the app's own frame and quits.
     screenshot_to: Option<PathBuf>,
 }
@@ -191,7 +192,7 @@ impl LeoView {
             copy_directory: cc
                 .storage
                 .and_then(|storage| eframe::get_value(storage, COPY_DIRECTORY_KEY)),
-            focus_on_start: true,
+            startup_focus: None,
             icon_size: cc
                 .storage
                 .and_then(|s| s.get_string(ICON_SIZE_KEY))
@@ -1252,9 +1253,18 @@ impl eframe::App for LeoView {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.focus_on_start {
-            self.focus_on_start = false;
+        // eframe maps the window after the first frame. X11 ignores focus
+        // requests before MapNotify, so allow a short, bounded startup retry.
+        let focus = self.startup_focus.get_or_insert_with(StartupFocus::new);
+        let now = Instant::now();
+        if focus.request(
+            now,
+            ctx.input(|input| input.viewport().focused == Some(true)),
+        ) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if !focus.finished {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         set_icon_scale(&ctx, self.icon_size.scale());
         self.poll_loader(&ctx);
@@ -1304,6 +1314,34 @@ impl eframe::App for LeoView {
 }
 
 // ---- helpers ----
+
+struct StartupFocus {
+    next_request: Instant,
+    deadline: Instant,
+    finished: bool,
+}
+
+impl StartupFocus {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            next_request: now + Duration::from_millis(150),
+            deadline: now + Duration::from_secs(2),
+            finished: false,
+        }
+    }
+
+    fn request(&mut self, now: Instant, focused: bool) -> bool {
+        if focused || now >= self.deadline {
+            self.finished = true;
+        }
+        if self.finished || now < self.next_request {
+            return false;
+        }
+        self.next_request = now + Duration::from_millis(100);
+        true
+    }
+}
 
 fn copy_start_directory<'a>(remembered: Option<&'a Path>, current: &'a Path) -> &'a Path {
     remembered.filter(|path| path.is_dir()).unwrap_or(current)
@@ -1586,6 +1624,21 @@ fn fit(size: Vec2, bounds: Rect, max_scale: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_focus_waits_for_mapping_and_stops_after_focus_or_timeout() {
+        let mut focus = StartupFocus::new();
+        let first = focus.next_request;
+        assert!(!focus.request(first - Duration::from_millis(1), false));
+        assert!(focus.request(first, false));
+        assert!(!focus.request(first + Duration::from_millis(50), false));
+        assert!(focus.request(first + Duration::from_millis(100), false));
+        assert!(!focus.request(first + Duration::from_millis(200), true));
+        assert!(!focus.request(first + Duration::from_millis(300), false));
+        let mut expired = StartupFocus::new();
+        assert!(!expired.request(expired.deadline, false));
+        assert!(expired.finished);
+    }
 
     #[test]
     fn copy_picker_uses_remembered_directory_with_fallback() {
