@@ -42,6 +42,7 @@ const THUMB_RADIUS: u8 = 6;
 const ICON_BUTTON: Vec2 = vec2(30.0, 26.0);
 /// Storage key of the icon size setting (the same as xpaint's).
 const ICON_SIZE_KEY: &str = "icon_size";
+const COPY_DIRECTORY_KEY: &str = "copy_directory";
 /// Touchpad scroll distance (points) that counts as one wheel notch.
 const SCROLL_STEP_POINTS: f32 = 60.0;
 /// How many images before/after the selected one are preloaded at full size.
@@ -125,6 +126,8 @@ pub struct LeoView {
     aspects: Vec<f32>,
     icon_size: IconSize,
     copied_to: Option<PathBuf>,
+    copy_directory: Option<PathBuf>,
+    focus_on_start: bool,
     /// Dev aid: `LEOVIEW_SCREENSHOT=out.png` saves the app's own frame and quits.
     screenshot_to: Option<PathBuf>,
 }
@@ -185,6 +188,10 @@ impl LeoView {
             viewer_center_x: None,
             aspects: Vec::new(),
             copied_to: None,
+            copy_directory: cc
+                .storage
+                .and_then(|storage| eframe::get_value(storage, COPY_DIRECTORY_KEY)),
+            focus_on_start: true,
             icon_size: cc
                 .storage
                 .and_then(|s| s.get_string(ICON_SIZE_KEY))
@@ -588,9 +595,13 @@ impl LeoView {
                         let source = self.images[index].clone();
                         if let Some(folder) = rfd::FileDialog::new()
                             .set_title("Choose a folder to copy the image to")
-                            .set_directory(&self.current_dir)
+                            .set_directory(copy_start_directory(
+                                self.copy_directory.as_deref(),
+                                &self.current_dir,
+                            ))
                             .pick_folder()
                         {
+                            self.copy_directory = Some(folder.clone());
                             self.copied_to = None;
                             match copy_image_to(&source, &folder) {
                                 Ok(destination) => self.copied_to = Some(destination),
@@ -1234,10 +1245,17 @@ impl LeoView {
 impl eframe::App for LeoView {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(ICON_SIZE_KEY, self.icon_size.name().to_owned());
+        if let Some(directory) = &self.copy_directory {
+            eframe::set_value(storage, COPY_DIRECTORY_KEY, directory);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.focus_on_start {
+            self.focus_on_start = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         set_icon_scale(&ctx, self.icon_size.scale());
         self.poll_loader(&ctx);
         self.handle_keys(&ctx);
@@ -1286,6 +1304,10 @@ impl eframe::App for LeoView {
 }
 
 // ---- helpers ----
+
+fn copy_start_directory<'a>(remembered: Option<&'a Path>, current: &'a Path) -> &'a Path {
+    remembered.filter(|path| path.is_dir()).unwrap_or(current)
+}
 
 /// Create a new copy without ever overwriting an existing file or the source.
 fn copy_image_to(source: &Path, folder: &Path) -> std::io::Result<PathBuf> {
@@ -1564,6 +1586,21 @@ fn fit(size: Vec2, bounds: Rect, max_scale: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_picker_uses_remembered_directory_with_fallback() {
+        let current = std::env::current_dir().unwrap();
+        let remembered = std::env::temp_dir();
+        assert_eq!(
+            copy_start_directory(Some(&remembered), &current),
+            remembered
+        );
+        assert_eq!(copy_start_directory(None, &current), current);
+        assert_eq!(
+            copy_start_directory(Some(&current.join("Cargo.toml")), &current),
+            current
+        );
+    }
 
     #[test]
     fn copying_preserves_source_and_refuses_existing_destinations() {

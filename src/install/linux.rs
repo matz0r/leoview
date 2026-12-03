@@ -37,7 +37,7 @@ pub(super) fn integrate(target: &Path) -> Result<(), String> {
     let entry = format!(
         "[Desktop Entry]\nName=LeoView\nComment=Browse and view images\n\
          Exec={} %f\nIcon=leoview\nType=Application\nCategories=Graphics;Viewer;\n\
-         MimeType={MIME_TYPES}\nStartupWMClass=leoview\n",
+         MimeType={MIME_TYPES}\nStartupWMClass=leoview\nStartupNotify=true\n",
         exec_quote(&target.to_string_lossy())
     );
     std::fs::write(&desktop, entry).map_err(|e| format!("Can't write the menu entry: {e}"))?;
