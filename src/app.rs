@@ -413,6 +413,10 @@ impl LeoView {
                     self.select(Some(self.images.len() - 1));
                 } else if pressed(Key::Escape) || pressed(Key::Backspace) {
                     self.select(None);
+                } else if let Some(index) = self.selected
+                    && ctx.input(|i| i.key_pressed(Key::C) && i.modifiers.is_none())
+                {
+                    self.copy_selected_to_last_folder(index);
                 }
             }
             None => {
@@ -422,6 +426,38 @@ impl LeoView {
                     self.open_dir(parent.to_path_buf());
                 }
             }
+        }
+    }
+
+    /// "Copy to…": pick a folder (starting at the last one), remember it, copy.
+    fn copy_selected_with_dialog(&mut self, index: usize) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose a folder to copy the image to")
+            .set_directory(copy_start_directory(
+                self.copy_directory.as_deref(),
+                &self.current_dir,
+            ))
+            .pick_folder()
+        {
+            self.copy_directory = Some(folder.clone());
+            self.copy_selected_to(index, &folder);
+        }
+    }
+
+    /// Shortcut C: copy to the folder last chosen in "Copy to…". Without one
+    /// (or if it no longer exists) this asks for a folder like the button.
+    fn copy_selected_to_last_folder(&mut self, index: usize) {
+        match self.copy_directory.clone().filter(|path| path.is_dir()) {
+            Some(folder) => self.copy_selected_to(index, &folder),
+            None => self.copy_selected_with_dialog(index),
+        }
+    }
+
+    fn copy_selected_to(&mut self, index: usize, folder: &Path) {
+        self.copied_to = None;
+        match copy_image_to(&self.images[index], folder) {
+            Ok(destination) => self.copied_to = Some(destination),
+            Err(error) => self.error = Some(("Can't copy image", error.to_string())),
         }
     }
 
@@ -590,27 +626,13 @@ impl LeoView {
                 if let Some(index) = self.selected {
                     if ui
                         .button("Copy to…")
-                        .on_hover_text("Copy this image to a folder")
+                        .on_hover_text(
+                            "Copy this image to a folder\n\
+                             C: copy again to the last folder",
+                        )
                         .clicked()
                     {
-                        let source = self.images[index].clone();
-                        if let Some(folder) = rfd::FileDialog::new()
-                            .set_title("Choose a folder to copy the image to")
-                            .set_directory(copy_start_directory(
-                                self.copy_directory.as_deref(),
-                                &self.current_dir,
-                            ))
-                            .pick_folder()
-                        {
-                            self.copy_directory = Some(folder.clone());
-                            self.copied_to = None;
-                            match copy_image_to(&source, &folder) {
-                                Ok(destination) => self.copied_to = Some(destination),
-                                Err(error) => {
-                                    self.error = Some(("Can't copy image", error.to_string()))
-                                }
-                            }
-                        }
+                        self.copy_selected_with_dialog(index);
                     }
                     if let Some(destination) = &self.copied_to {
                         ui.label("Copied")

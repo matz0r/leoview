@@ -10,6 +10,12 @@ Open a picture and click the trash button or press **Del** to move it to the
 system recycle bin. The next picture is selected (or the previous one when
 deleting the last picture). Files can be restored from the recycle bin.
 
+**Copy to…** in the toolbar copies the open picture into a folder you pick.
+After that, press **C** to copy pictures straight into the same folder without
+the dialog. The folder is remembered between starts; if none is set yet (or it
+no longer exists), **C** opens the folder picker first. Existing files are never
+overwritten.
+
 ## Download
 
 Prebuilt binaries for Linux and Windows are attached to each
@@ -67,6 +73,7 @@ install the new download once.
 | → / Space / mouse wheel down | next image          |                |
 | ← / mouse wheel up         | previous image      |                |
 | Home / End                  | first / last image  |                |
+| C                           | copy to the last **Copy to…** folder | |
 | Esc / Backspace / double-click | back to the grid |                |
 | Backspace                   |                     | parent folder  |
 
