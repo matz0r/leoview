@@ -68,11 +68,18 @@ install the new download once.
 - **Preview size** sets the thumbnail size in the grid.
 - Click a thumbnail to view the image; the strip at the bottom shows the
   neighbouring images.
+- In the image view, the mouse wheel zooms in and out at the pointer; drag
+  the zoomed image to move it around. The toolbar next to **Copy to…** has
+  **−**, a zoom slider and **+**, **Fit** (fit the image to the window, the
+  default for each image) and **100%** (one image pixel per screen pixel).
 
 | Key / action                | In the image view   | In the grid    |
 |-----------------------------|---------------------|----------------|
-| → / Space / Page Down / mouse wheel down | next image | scroll down one page |
-| ← / Page Up / mouse wheel up | previous image    | scroll up one page |
+| → / Space / Page Down       | next image          | scroll down one page |
+| ← / Page Up                 | previous image      | scroll up one page |
+| mouse wheel over the image  | zoom in / out       | scroll         |
+| mouse wheel over the strip  | previous / next image |              |
+| drag the image              | move the zoomed image |              |
 | Home / End                  | first / last image  |                |
 | C                           | copy to the last **Copy to…** folder | |
 | Esc / Backspace / double-click | back to the grid |                |
