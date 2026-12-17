@@ -28,6 +28,16 @@ const THEME_SYSTEM_ICON: egui::ImageSource =
     egui::include_image!("../assets/icons/theme-system.svg");
 const THEME_DARK_ICON: egui::ImageSource = egui::include_image!("../assets/icons/theme-dark.svg");
 const THEME_LIGHT_ICON: egui::ImageSource = egui::include_image!("../assets/icons/theme-light.svg");
+#[cfg(any(target_os = "linux", windows))]
+const UPDATE_ICON: egui::ImageSource = egui::include_image!("../assets/icons/update.svg");
+const PREVIOUS_ICON: egui::ImageSource = egui::include_image!("../assets/icons/previous.svg");
+const NEXT_ICON: egui::ImageSource = egui::include_image!("../assets/icons/next.svg");
+const BACK_ICON: egui::ImageSource = egui::include_image!("../assets/icons/back.svg");
+const PARENT_ICON: egui::ImageSource = egui::include_image!("../assets/icons/parent.svg");
+const HOME_ICON: egui::ImageSource = egui::include_image!("../assets/icons/home.svg");
+const FOLDER_ICON: egui::ImageSource = egui::include_image!("../assets/icons/folder.svg");
+const WARNING_ICON: egui::ImageSource = egui::include_image!("../assets/icons/warning.svg");
+const IMAGE_ICON: egui::ImageSource = egui::include_image!("../assets/icons/image.svg");
 
 const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "ico", "tga", "qoi", "pnm", "pbm",
@@ -568,24 +578,14 @@ impl LeoView {
                 pos2(prev.right() + gap, group.top()),
                 pos2(next.left() - gap, group.bottom()),
             );
-            if put_enabled(ui, prev, i > 0, icon_button_widget(ui, "◀"))
-                .on_hover_text("Previous (←)")
-                .clicked()
-            {
+            if put_icon_button(ui, prev, PREVIOUS_ICON, i > 0, "Previous (←)").clicked() {
                 self.step(-1);
             }
             ui.put(
                 counter_rect,
                 egui::Label::new(RichText::new(counter).weak()),
             );
-            if put_enabled(
-                ui,
-                next,
-                i + 1 < self.images.len(),
-                icon_button_widget(ui, "▶"),
-            )
-            .on_hover_text("Next (→)")
-            .clicked()
+            if put_icon_button(ui, next, NEXT_ICON, i + 1 < self.images.len(), "Next (→)").clicked()
             {
                 self.step(1);
             }
@@ -596,8 +596,7 @@ impl LeoView {
                     .max_rect(folder_area)
                     .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
-                    if ui
-                        .button("⬅  Folder")
+                    if icon_text_button(ui, BACK_ICON, "Folder", false)
                         .on_hover_text("Back to folder (Esc)")
                         .clicked()
                     {
@@ -673,7 +672,10 @@ impl LeoView {
                         "Install in your user folder and application menu, \
                          so you can delete this download"
                     };
-                    if ui.button("⬇  Install").on_hover_text(tooltip).clicked() {
+                    if icon_text_button(ui, INSTALL_ICON, "Install", false)
+                        .on_hover_text(tooltip)
+                        .clicked()
+                    {
                         self.install(ui.ctx());
                     }
                 }
@@ -683,7 +685,12 @@ impl LeoView {
                     ui.spinner();
                 } else if let Some(version) = self.update.offered().cloned()
                     && ui
-                        .add(egui::Button::new(format!("⬆  Update to {version}")).selected(true))
+                        .add(icon_text_button_widget(
+                            ui,
+                            UPDATE_ICON,
+                            format!("Update to {version}"),
+                            true,
+                        ))
                         .on_hover_text("Download it from GitHub, install it and restart")
                         .clicked()
                 {
@@ -798,10 +805,17 @@ impl LeoView {
             ui.label(RichText::new("FOLDERS").small().strong().weak());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let parent = self.current_dir.parent();
-                if icon_button(ui, "⬆", parent.is_some(), "Parent folder (Backspace)").clicked() {
+                if icon_button(
+                    ui,
+                    PARENT_ICON,
+                    parent.is_some(),
+                    "Parent folder (Backspace)",
+                )
+                .clicked()
+                {
                     target = parent.map(Path::to_path_buf);
                 }
-                if icon_button(ui, "🏠", true, "Home").clicked() {
+                if icon_button(ui, HOME_ICON, true, "Home").clicked() {
                     target = Some(default_dir());
                     self.drives = list_drives();
                 }
@@ -843,8 +857,12 @@ impl LeoView {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let row = vec2(ui.available_width(), 26.0);
+                let folder = egui::Image::new(FOLDER_ICON)
+                    .tint(ui.visuals().text_color())
+                    .fit_to_exact_size(Vec2::splat(16.0));
                 for dir in &self.subdirs {
-                    let button = egui::Button::selectable(false, format!("📁  {}", file_name(dir)))
+                    let button = egui::Button::image_and_text(folder.clone(), file_name(dir))
+                        .frame_when_inactive(false)
                         .truncate()
                         .min_size(row);
                     if ui
@@ -869,12 +887,12 @@ impl LeoView {
     fn grid_view(&mut self, ui: &mut Ui) {
         if let Some(err) = &self.dir_error {
             let color = ui.visuals().error_fg_color;
-            empty_state(ui, "⚠", err, color);
+            empty_state(ui, WARNING_ICON, err, color);
             return;
         }
         if self.images.is_empty() {
             let color = ui.visuals().weak_text_color();
-            empty_state(ui, "🖼", "No images in this folder", color);
+            empty_state(ui, IMAGE_ICON, "No images in this folder", color);
             return;
         }
 
@@ -970,13 +988,8 @@ impl LeoView {
             }
             Some(Tex::Failed(_)) => {
                 painter.rect_filled(rect, CornerRadius::same(THUMB_RADIUS), placeholder);
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "⚠",
-                    FontId::proportional((rect.height() * 0.25).clamp(14.0, 32.0)),
-                    warn,
-                );
+                let size = (rect.height() * 0.25).clamp(14.0, 32.0);
+                paint_icon(ui, rect, WARNING_ICON, size, warn);
             }
             _ => {
                 painter.rect_filled(rect, CornerRadius::same(THUMB_RADIUS), placeholder);
@@ -1461,10 +1474,32 @@ fn icon_scale(ui: &Ui) -> f32 {
     ui.data(|d| d.get_temp(icon_scale_id())).unwrap_or(1.0)
 }
 
-fn icon_button_widget(ui: &Ui, icon: &str) -> egui::Button<'static> {
-    let scale = icon_scale(ui);
-    egui::Button::new(RichText::new(icon.to_owned()).size(14.0 * scale))
-        .min_size(ICON_BUTTON * scale)
+/// A button with a small SVG `icon` before `text`, tinted like the button's text.
+fn icon_text_button_widget<'a>(
+    ui: &Ui,
+    icon: egui::ImageSource<'a>,
+    text: impl Into<egui::WidgetText>,
+    selected: bool,
+) -> egui::Button<'a> {
+    let color = if selected {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    let image = egui::Image::new(icon)
+        .tint(color)
+        .fit_to_exact_size(Vec2::splat(16.0));
+    egui::Button::image_and_text(image, text).selected(selected)
+}
+
+fn icon_text_button(
+    ui: &mut Ui,
+    icon: egui::ImageSource,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let button = icon_text_button_widget(ui, icon, text, selected);
+    ui.add(button)
 }
 
 /// A fixed-size button showing an SVG `icon`, tinted to the button's text color.
@@ -1528,39 +1563,61 @@ fn theme_buttons(ui: &mut Ui) {
     ui.ctx().set_theme(preference);
 }
 
-/// A fixed-size button with a centered icon glyph.
-fn icon_button(ui: &mut Ui, icon: &str, enabled: bool, tooltip: &str) -> egui::Response {
-    let button = icon_button_widget(ui, icon);
-    ui.add_enabled(enabled, button).on_hover_text(tooltip)
+/// A fixed-size button with a centered SVG icon; a disabled one is drawn faded.
+fn icon_button(
+    ui: &mut Ui,
+    icon: egui::ImageSource,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    ui.scope(|ui| {
+        if !enabled {
+            // Also fades the icon painted below, like the button frame.
+            ui.disable();
+        }
+        svg_button(ui, icon, tooltip)
+    })
+    .inner
 }
 
-/// Like [`Ui::put`], but the widget can be disabled.
-fn put_enabled(
+/// [`icon_button`] filling `rect`.
+fn put_icon_button(
     ui: &mut Ui,
     rect: Rect,
+    icon: egui::ImageSource,
     enabled: bool,
-    widget: impl egui::Widget,
+    tooltip: &str,
 ) -> egui::Response {
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(rect)
             .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
-        |ui| ui.add_enabled(enabled, widget),
+        |ui| icon_button(ui, icon, enabled, tooltip),
     )
     .inner
 }
 
-fn empty_state(ui: &mut Ui, icon: &str, text: &str, color: Color32) {
-    ui.with_layout(
-        Layout::centered_and_justified(egui::Direction::TopDown),
-        |ui| {
-            ui.label(
-                RichText::new(format!("{icon}\n\n{text}"))
-                    .size(15.0)
-                    .color(color),
-            );
-        },
+/// A large `icon` with `text` below it, centered in the remaining space.
+fn empty_state(ui: &mut Ui, icon: egui::ImageSource, text: &str, color: Color32) {
+    const ICON_SIZE: f32 = 40.0;
+    const GAP: f32 = 12.0;
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let mut job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat::simple(FontId::proportional(15.0), color),
     );
+    job.wrap.max_width = (rect.width() - 32.0).max(0.0);
+    job.halign = Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let top = rect.center().y - (ICON_SIZE + GAP + galley.size().y) / 2.0;
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.center().x, top + ICON_SIZE / 2.0),
+        Vec2::splat(ICON_SIZE),
+    );
+    paint_icon(ui, icon_rect, icon, ICON_SIZE, color);
+    ui.painter()
+        .galley(pos2(rect.center().x, top + ICON_SIZE + GAP), galley, color);
 }
 
 fn count_label(n: usize, noun: &str) -> String {
