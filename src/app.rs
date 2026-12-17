@@ -126,7 +126,8 @@ pub struct LeoView {
     /// Aspect ratio (width / height) per image, 0.0 while unknown.
     aspects: Vec<f32>,
     icon_size: IconSize,
-    copied_to: Option<PathBuf>,
+    /// Result of the last copy, shown next to "Copy to…".
+    copied_to: Option<CopyOutcome>,
     copy_directory: Option<PathBuf>,
     startup_focus: Option<StartupFocus>,
     /// Dev aid: `LEOVIEW_SCREENSHOT=out.png` saves the app's own frame and quits.
@@ -456,7 +457,7 @@ impl LeoView {
     fn copy_selected_to(&mut self, index: usize, folder: &Path) {
         self.copied_to = None;
         match copy_image_to(&self.images[index], folder) {
-            Ok(destination) => self.copied_to = Some(destination),
+            Ok(outcome) => self.copied_to = Some(outcome),
             Err(error) => self.error = Some(("Can't copy image", error.to_string())),
         }
     }
@@ -634,9 +635,19 @@ impl LeoView {
                     {
                         self.copy_selected_with_dialog(index);
                     }
-                    if let Some(destination) = &self.copied_to {
-                        ui.label("Copied")
-                            .on_hover_text(destination.display().to_string());
+                    match &self.copied_to {
+                        Some(CopyOutcome::Copied(destination)) => {
+                            ui.label("Copied")
+                                .on_hover_text(destination.display().to_string());
+                        }
+                        Some(CopyOutcome::AlreadyThere(destination)) => {
+                            ui.label("Not copied (already there)")
+                                .on_hover_text(format!(
+                                    "{}\nhas the same content",
+                                    destination.display()
+                                ));
+                        }
+                        None => {}
                     }
                 }
                 if self.selected.is_none() {
@@ -887,9 +898,16 @@ impl LeoView {
             .collect();
 
         let mut clicked = None;
+        let keys_free =
+            !self.show_about && self.error.is_none() && !egui::Popup::is_any_open(ui.ctx());
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show_viewport(ui, |ui, viewport| {
+                if keys_free && let Some(pages) = page_key_step(ui.ctx()) {
+                    // One screen per press, keeping a row's worth of overlap.
+                    let page = (viewport.height() - target_height).max(viewport.height() * 0.5);
+                    ui.scroll_with_delta(vec2(0.0, -pages * page));
+                }
                 let width = ui.available_width();
                 let (rows, total_height) = justify(&aspects, width, target_height, GRID_SPACING);
                 ui.set_min_size(vec2(width, total_height));
@@ -1369,36 +1387,95 @@ fn copy_start_directory<'a>(remembered: Option<&'a Path>, current: &'a Path) -> 
     remembered.filter(|path| path.is_dir()).unwrap_or(current)
 }
 
+#[derive(Debug, PartialEq)]
+enum CopyOutcome {
+    Copied(PathBuf),
+    /// A file with that name and the same content is already in the folder.
+    AlreadyThere(PathBuf),
+}
+
 /// Create a new copy without ever overwriting an existing file or the source.
-fn copy_image_to(source: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+/// An existing file with identical content counts as already copied; one with
+/// different content is an `AlreadyExists` error.
+fn copy_image_to(source: &Path, folder: &Path) -> std::io::Result<CopyOutcome> {
     let name = source.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "Image has no file name")
     })?;
     let destination = folder.join(name);
     let mut input = std::fs::File::open(source)?;
-    let mut output = std::fs::OpenOptions::new()
+    let output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&destination)
-        .map_err(|error| {
-            std::io::Error::new(error.kind(), format!("{}: {error}", destination.display()))
-        })?;
+        .open(&destination);
+    let mut output = match output {
+        Ok(output) => output,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                && same_content(source, &destination).unwrap_or(false) =>
+        {
+            return Ok(CopyOutcome::AlreadyThere(destination));
+        }
+        Err(error) => {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("{}: {error}", destination.display()),
+            ));
+        }
+    };
     let result = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
     drop(output);
     if let Err(error) = result {
         let _ = std::fs::remove_file(&destination);
         return Err(error);
     }
-    Ok(destination)
+    Ok(CopyOutcome::Copied(destination))
 }
 
-/// Consume viewer arrows even when a toolbar button owns keyboard focus.
+/// Byte-for-byte comparison (sizes first, so differing files are cheap).
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let mut a = std::io::BufReader::new(std::fs::File::open(a)?);
+    let mut b = std::io::BufReader::new(std::fs::File::open(b)?);
+    let (mut buf_a, mut buf_b) = ([0u8; 64 * 1024], [0u8; 64 * 1024]);
+    loop {
+        let n = a.read(&mut buf_a)?;
+        if n == 0 {
+            return Ok(b.read(&mut buf_b[..1])? == 0);
+        }
+        b.read_exact(&mut buf_b[..n])?;
+        if buf_a[..n] != buf_b[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Consume viewer arrows and Page Up/Down even when a toolbar button owns keyboard focus.
 fn image_arrow_step(ctx: &egui::Context) -> Option<isize> {
     ctx.input_mut(|input| {
-        if input.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
+        if input.consume_key(egui::Modifiers::NONE, Key::ArrowRight)
+            || input.consume_key(egui::Modifiers::NONE, Key::PageDown)
+        {
             Some(1)
-        } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+        } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft)
+            || input.consume_key(egui::Modifiers::NONE, Key::PageUp)
+        {
             Some(-1)
+        } else {
+            None
+        }
+    })
+}
+
+/// Page Up/Down in the folder view: -1.0 for a page up, 1.0 for a page down.
+fn page_key_step(ctx: &egui::Context) -> Option<f32> {
+    ctx.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::NONE, Key::PageDown) {
+            Some(1.0)
+        } else if input.consume_key(egui::Modifiers::NONE, Key::PageUp) {
+            Some(-1.0)
         } else {
             None
         }
@@ -1683,8 +1760,16 @@ mod tests {
         std::fs::create_dir_all(root.join("destination")).unwrap();
         let source = root.join("image.png");
         std::fs::write(&source, b"image content").unwrap();
-        let destination = copy_image_to(&source, &root.join("destination")).unwrap();
+        let CopyOutcome::Copied(destination) =
+            copy_image_to(&source, &root.join("destination")).unwrap()
+        else {
+            panic!("first copy should copy");
+        };
         assert_eq!(std::fs::read(&destination).unwrap(), b"image content");
+        assert_eq!(
+            copy_image_to(&source, &root.join("destination")).unwrap(),
+            CopyOutcome::AlreadyThere(destination.clone())
+        );
         std::fs::write(&destination, b"existing content").unwrap();
         assert_eq!(
             copy_image_to(&source, &root.join("destination"))
@@ -1692,9 +1777,10 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::AlreadyExists
         );
+        // Copying onto itself: same file, so already there, never truncated.
         assert_eq!(
-            copy_image_to(&source, &root).unwrap_err().kind(),
-            std::io::ErrorKind::AlreadyExists
+            copy_image_to(&source, &root).unwrap(),
+            CopyOutcome::AlreadyThere(source.clone())
         );
         assert_eq!(std::fs::read(&destination).unwrap(), b"existing content");
         assert_eq!(std::fs::read(&source).unwrap(), b"image content");
@@ -1706,7 +1792,12 @@ mod tests {
     fn viewer_arrows_work_with_toolbar_focus() {
         let ctx = egui::Context::default();
         let button = egui::Id::unique("toolbar-button");
-        for (key, expected) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+        for (key, expected) in [
+            (Key::ArrowRight, 1),
+            (Key::ArrowLeft, -1),
+            (Key::PageDown, 1),
+            (Key::PageUp, -1),
+        ] {
             ctx.memory_mut(|memory| memory.request_focus(button));
             let input = egui::RawInput {
                 events: vec![egui::Event::Key {
