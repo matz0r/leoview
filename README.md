@@ -14,7 +14,8 @@ deleting the last picture). Files can be restored from the recycle bin.
 After that, press **C** to copy pictures straight into the same folder without
 the dialog. The folder is remembered between starts; if none is set yet (or it
 no longer exists), **C** opens the folder picker first. Existing files are never
-overwritten.
+overwritten: if the folder already has the picture with identical content, the
+toolbar shows **Not copied (already there)** instead of an error.
 
 ## Download
 
@@ -70,8 +71,8 @@ install the new download once.
 
 | Key / action                | In the image view   | In the grid    |
 |-----------------------------|---------------------|----------------|
-| → / Space / mouse wheel down | next image          |                |
-| ← / mouse wheel up         | previous image      |                |
+| → / Space / Page Down / mouse wheel down | next image | scroll down one page |
+| ← / Page Up / mouse wheel up | previous image    | scroll up one page |
 | Home / End                  | first / last image  |                |
 | C                           | copy to the last **Copy to…** folder | |
 | Esc / Backspace / double-click | back to the grid |                |
