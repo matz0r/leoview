@@ -107,7 +107,9 @@ last successful check and the newest version found are kept in
 
 The binary needs the glibc of the build machine or newer.
 
-To release, push a version tag, e.g. `git tag v0.3.0 && git push origin v0.3.0`.
+To release, bump `version` in `Cargo.toml` (and run `cargo check` so `Cargo.lock` follows),
+merge it, then push a matching tag, e.g. `git tag v0.3.0 && git push origin v0.3.0`.
+The release build fails if the tag and `Cargo.toml` disagree.
 GitHub Actions (`.github/workflows/release.yml`) builds the Linux and Windows
 packages and attaches them to the release. Without git: Actions → Release →
 Run workflow with a tag; with the tag left empty it only builds the packages as
