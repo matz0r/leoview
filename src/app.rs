@@ -28,6 +28,16 @@ const THEME_SYSTEM_ICON: egui::ImageSource =
     egui::include_image!("../assets/icons/theme-system.svg");
 const THEME_DARK_ICON: egui::ImageSource = egui::include_image!("../assets/icons/theme-dark.svg");
 const THEME_LIGHT_ICON: egui::ImageSource = egui::include_image!("../assets/icons/theme-light.svg");
+#[cfg(any(target_os = "linux", windows))]
+const UPDATE_ICON: egui::ImageSource = egui::include_image!("../assets/icons/update.svg");
+const PREVIOUS_ICON: egui::ImageSource = egui::include_image!("../assets/icons/previous.svg");
+const NEXT_ICON: egui::ImageSource = egui::include_image!("../assets/icons/next.svg");
+const BACK_ICON: egui::ImageSource = egui::include_image!("../assets/icons/back.svg");
+const PARENT_ICON: egui::ImageSource = egui::include_image!("../assets/icons/parent.svg");
+const HOME_ICON: egui::ImageSource = egui::include_image!("../assets/icons/home.svg");
+const FOLDER_ICON: egui::ImageSource = egui::include_image!("../assets/icons/folder.svg");
+const WARNING_ICON: egui::ImageSource = egui::include_image!("../assets/icons/warning.svg");
+const IMAGE_ICON: egui::ImageSource = egui::include_image!("../assets/icons/image.svg");
 
 const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "ico", "tga", "qoi", "pnm", "pbm",
@@ -48,6 +58,13 @@ const COPY_DIRECTORY_KEY: &str = "copy_directory";
 const SCROLL_STEP_POINTS: f32 = 60.0;
 /// How many images before/after the selected one are preloaded at full size.
 const PRELOAD_RADIUS: usize = 1;
+/// Zoom range of the image view (1.0 = 100%, one image pixel per screen pixel).
+const MIN_ZOOM: f32 = 0.05;
+const MAX_ZOOM: f32 = 16.0;
+/// Zoom factor per mouse wheel notch and per - / + button click.
+const ZOOM_STEP: f32 = 1.2;
+/// Free space around the image when it is fitted to the view.
+const VIEW_MARGIN: f32 = 12.0;
 
 /// How large the toolbar icons are drawn, together with their buttons.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,6 +97,52 @@ impl IconSize {
     fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|size| size.name() == name)
     }
+}
+
+/// Zoom and position of the image in the image view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ZoomPan {
+    /// `None` = fit to the view (follows window resizes), else the zoom
+    /// (1.0 = 100%: one image pixel per physical screen pixel).
+    zoom: Option<f32>,
+    /// Offset of the image center from the view center, in points.
+    pan: Vec2,
+}
+
+impl ZoomPan {
+    /// The zoom in effect: the fit zoom while fitting.
+    fn zoom(&self, fit: f32) -> f32 {
+        self.zoom.unwrap_or(fit)
+    }
+
+    /// Changes the zoom to `zoom`, keeping the image point under `anchor`
+    /// (offset from the view center, in points) where it is.
+    fn zoom_to(&mut self, zoom: f32, fit: f32, anchor: Vec2) {
+        let old = self.zoom(fit);
+        let zoom = zoom.clamp(min_zoom(fit), MAX_ZOOM);
+        self.pan = anchor - (anchor - self.pan) * (zoom / old);
+        self.zoom = Some(zoom);
+    }
+
+    /// Keeps the image covering the view where it is larger than the view,
+    /// and centered where it is smaller. `image` and `view` are in points.
+    fn clamp_pan(&mut self, image: Vec2, view: Vec2) {
+        let room = ((image - view) / 2.0).max(Vec2::ZERO);
+        self.pan = self.pan.clamp(-room, room);
+    }
+}
+
+/// Zoom that fits an image of `image` pixels into `view` points, at most 100%.
+fn fit_zoom(image: Vec2, view: Vec2, pixels_per_point: f32) -> f32 {
+    let view = (view - Vec2::splat(2.0 * VIEW_MARGIN)).max(Vec2::splat(1.0));
+    (view.x * pixels_per_point / image.x)
+        .min(view.y * pixels_per_point / image.y)
+        .min(1.0)
+}
+
+/// Lowest zoom: 5%, or the fit zoom for very large images.
+fn min_zoom(fit: f32) -> f32 {
+    MIN_ZOOM.min(fit)
 }
 
 enum Tex {
@@ -121,12 +184,20 @@ pub struct LeoView {
     #[cfg(any(target_os = "linux", windows))]
     update_rx: Option<std::sync::mpsc::Receiver<crate::update::Msg>>,
     scroll_accum: f32,
+    /// Zoom and pan of the image view, reset when another image is shown.
+    view: ZoomPan,
+    /// Size of the image view last frame, for the toolbar zoom controls.
+    viewer_size: Option<Vec2>,
     /// Horizontal center of the image area last frame, to align the toolbar arrows.
     viewer_center_x: Option<f32>,
+    /// Width the image view's toolbar items left of prev/next needed last
+    /// frame (branding, Copy to…, zoom, Folder), so the arrows can make room.
+    toolbar_left_width: f32,
     /// Aspect ratio (width / height) per image, 0.0 while unknown.
     aspects: Vec<f32>,
     icon_size: IconSize,
-    copied_to: Option<PathBuf>,
+    /// Result of the last copy, shown next to "Copy to…".
+    copied_to: Option<CopyOutcome>,
     copy_directory: Option<PathBuf>,
     startup_focus: Option<StartupFocus>,
     /// Dev aid: `LEOVIEW_SCREENSHOT=out.png` saves the app's own frame and quits.
@@ -186,7 +257,10 @@ impl LeoView {
             #[cfg(any(target_os = "linux", windows))]
             updating: false,
             scroll_accum: 0.0,
+            view: ZoomPan::default(),
+            viewer_size: None,
             viewer_center_x: None,
+            toolbar_left_width: 0.0,
             aspects: Vec::new(),
             copied_to: None,
             copy_directory: cc
@@ -256,6 +330,7 @@ impl LeoView {
         self.copied_to = None;
         self.selected = idx.filter(|&i| i < self.images.len());
         self.scroll_accum = 0.0;
+        self.view = ZoomPan::default();
         let Some(idx) = self.selected else {
             self.fulls.clear();
             return;
@@ -413,6 +488,10 @@ impl LeoView {
                     self.select(Some(self.images.len() - 1));
                 } else if pressed(Key::Escape) || pressed(Key::Backspace) {
                     self.select(None);
+                } else if let Some(index) = self.selected
+                    && ctx.input(|i| i.key_pressed(Key::C) && i.modifiers.is_none())
+                {
+                    self.copy_selected_to_last_folder(index);
                 }
             }
             None => {
@@ -425,29 +504,44 @@ impl LeoView {
         }
     }
 
+    /// "Copy to…": pick a folder (starting at the last one), remember it, copy.
+    fn copy_selected_with_dialog(&mut self, index: usize) {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_title("Choose a folder to copy the image to")
+            .set_directory(copy_start_directory(
+                self.copy_directory.as_deref(),
+                &self.current_dir,
+            ))
+            .pick_folder()
+        {
+            self.copy_directory = Some(folder.clone());
+            self.copy_selected_to(index, &folder);
+        }
+    }
+
+    /// Shortcut C: copy to the folder last chosen in "Copy to…". Without one
+    /// (or if it no longer exists) this asks for a folder like the button.
+    fn copy_selected_to_last_folder(&mut self, index: usize) {
+        match self.copy_directory.clone().filter(|path| path.is_dir()) {
+            Some(folder) => self.copy_selected_to(index, &folder),
+            None => self.copy_selected_with_dialog(index),
+        }
+    }
+
+    fn copy_selected_to(&mut self, index: usize, folder: &Path) {
+        self.copied_to = None;
+        match copy_image_to(&self.images[index], folder) {
+            Ok(outcome) => self.copied_to = Some(outcome),
+            Err(error) => self.error = Some(("Can't copy image", error.to_string())),
+        }
+    }
+
     /// Steps through images with the mouse wheel while the pointer is over `rect`.
     fn scroll_to_step(&mut self, ui: &Ui, rect: Rect) {
         if !ui.rect_contains_pointer(rect) {
             return;
         }
-        // Raw wheel events, not egui's smoothed scroll delta: that spreads a
-        // notch over several frames and is in points (40 per notch), which
-        // made single notches get lost. Counted in notches (lines).
-        let notches: f32 = ui.input(|i| {
-            i.events
-                .iter()
-                .map(|e| match e {
-                    egui::Event::MouseWheel { unit, delta, .. } => {
-                        let d = delta.x + delta.y;
-                        match unit {
-                            egui::MouseWheelUnit::Point => d / SCROLL_STEP_POINTS,
-                            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => d,
-                        }
-                    }
-                    _ => 0.0,
-                })
-                .sum()
-        });
+        let notches = wheel_notches(ui);
         if notches == 0.0 {
             return;
         }
@@ -508,6 +602,7 @@ impl LeoView {
         // Image view: prev/next centered over the image, "back to folder" left of them.
         let mut left_end = rect.right();
         let mut right_start = rect.left();
+        let mut folder_width = 0.0;
         if let Some(i) = self.selected {
             let counter = format!("{} / {}", i + 1, self.images.len());
             let counter_width = 64.0_f32.max(
@@ -520,7 +615,11 @@ impl LeoView {
             let gap = ui.spacing().item_spacing.x;
             let button = ICON_BUTTON * icon_scale(ui);
             let group_width = 2.0 * button.x + counter_width + 2.0 * gap;
-            let center_x = self.viewer_center_x.unwrap_or(rect.center().x);
+            // Centered over the image, unless the items on the left need the room.
+            let center_x = self
+                .viewer_center_x
+                .unwrap_or(rect.center().x)
+                .max(rect.left() + self.toolbar_left_width + 2.0 * gap + group_width / 2.0);
             let group = Rect::from_center_size(
                 pos2(center_x, rect.center().y),
                 vec2(group_width, button.y),
@@ -532,24 +631,14 @@ impl LeoView {
                 pos2(prev.right() + gap, group.top()),
                 pos2(next.left() - gap, group.bottom()),
             );
-            if put_enabled(ui, prev, i > 0, icon_button_widget(ui, "◀"))
-                .on_hover_text("Previous (←)")
-                .clicked()
-            {
+            if put_icon_button(ui, prev, PREVIOUS_ICON, i > 0, "Previous (←)").clicked() {
                 self.step(-1);
             }
             ui.put(
                 counter_rect,
                 egui::Label::new(RichText::new(counter).weak()),
             );
-            if put_enabled(
-                ui,
-                next,
-                i + 1 < self.images.len(),
-                icon_button_widget(ui, "▶"),
-            )
-            .on_hover_text("Next (→)")
-            .clicked()
+            if put_icon_button(ui, next, NEXT_ICON, i + 1 < self.images.len(), "Next (→)").clicked()
             {
                 self.step(1);
             }
@@ -560,8 +649,7 @@ impl LeoView {
                     .max_rect(folder_area)
                     .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
-                    if ui
-                        .button("⬅  Folder")
+                    if icon_text_button(ui, BACK_ICON, "Folder", false)
                         .on_hover_text("Back to folder (Esc)")
                         .clicked()
                     {
@@ -570,11 +658,12 @@ impl LeoView {
                     left_end = ui.min_rect().left() - 2.0 * gap;
                 },
             );
+            folder_width = group.left() - 2.0 * gap - left_end;
             right_start = group.right() + 2.0 * gap;
         }
 
         // Left: branding, plus the size slider in the overview.
-        ui.scope_builder(
+        let left_items = ui.scope_builder(
             UiBuilder::new()
                 .max_rect(row(rect.left(), left_end))
                 .layout(Layout::left_to_right(Align::Center)),
@@ -590,31 +679,28 @@ impl LeoView {
                 if let Some(index) = self.selected {
                     if ui
                         .button("Copy to…")
-                        .on_hover_text("Copy this image to a folder")
+                        .on_hover_text(
+                            "Copy this image to a folder\n\
+                             C: copy again to the last folder",
+                        )
                         .clicked()
                     {
-                        let source = self.images[index].clone();
-                        if let Some(folder) = rfd::FileDialog::new()
-                            .set_title("Choose a folder to copy the image to")
-                            .set_directory(copy_start_directory(
-                                self.copy_directory.as_deref(),
-                                &self.current_dir,
-                            ))
-                            .pick_folder()
-                        {
-                            self.copy_directory = Some(folder.clone());
-                            self.copied_to = None;
-                            match copy_image_to(&source, &folder) {
-                                Ok(destination) => self.copied_to = Some(destination),
-                                Err(error) => {
-                                    self.error = Some(("Can't copy image", error.to_string()))
-                                }
-                            }
-                        }
+                        self.copy_selected_with_dialog(index);
                     }
-                    if let Some(destination) = &self.copied_to {
-                        ui.label("Copied")
-                            .on_hover_text(destination.display().to_string());
+                    self.zoom_controls(ui, index);
+                    match &self.copied_to {
+                        Some(CopyOutcome::Copied(destination)) => {
+                            ui.label("Copied")
+                                .on_hover_text(destination.display().to_string());
+                        }
+                        Some(CopyOutcome::AlreadyThere(destination)) => {
+                            ui.label("Not copied (already there)")
+                                .on_hover_text(format!(
+                                    "{}\nhas the same content",
+                                    destination.display()
+                                ));
+                        }
+                        None => {}
                     }
                 }
                 if self.selected.is_none() {
@@ -627,8 +713,13 @@ impl LeoView {
                             .integer(),
                     );
                 }
+                ui.min_rect().right()
             },
         );
+        if self.selected.is_some() {
+            let gap = ui.spacing().item_spacing.x;
+            self.toolbar_left_width = left_items.inner - rect.left() + 2.0 * gap + folder_width;
+        }
 
         // Right: info, theme, About.
         ui.scope_builder(
@@ -651,7 +742,10 @@ impl LeoView {
                         "Install in your user folder and application menu, \
                          so you can delete this download"
                     };
-                    if ui.button("⬇  Install").on_hover_text(tooltip).clicked() {
+                    if icon_text_button(ui, INSTALL_ICON, "Install", false)
+                        .on_hover_text(tooltip)
+                        .clicked()
+                    {
                         self.install(ui.ctx());
                     }
                 }
@@ -661,7 +755,12 @@ impl LeoView {
                     ui.spinner();
                 } else if let Some(version) = self.update.offered().cloned()
                     && ui
-                        .add(egui::Button::new(format!("⬆  Update to {version}")).selected(true))
+                        .add(icon_text_button_widget(
+                            ui,
+                            UPDATE_ICON,
+                            format!("Update to {version}"),
+                            true,
+                        ))
                         .on_hover_text("Download it from GitHub, install it and restart")
                         .clicked()
                 {
@@ -776,10 +875,17 @@ impl LeoView {
             ui.label(RichText::new("FOLDERS").small().strong().weak());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let parent = self.current_dir.parent();
-                if icon_button(ui, "⬆", parent.is_some(), "Parent folder (Backspace)").clicked() {
+                if icon_button(
+                    ui,
+                    PARENT_ICON,
+                    parent.is_some(),
+                    "Parent folder (Backspace)",
+                )
+                .clicked()
+                {
                     target = parent.map(Path::to_path_buf);
                 }
-                if icon_button(ui, "🏠", true, "Home").clicked() {
+                if icon_button(ui, HOME_ICON, true, "Home").clicked() {
                     target = Some(default_dir());
                     self.drives = list_drives();
                 }
@@ -821,8 +927,12 @@ impl LeoView {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let row = vec2(ui.available_width(), 26.0);
+                let folder = egui::Image::new(FOLDER_ICON)
+                    .tint(ui.visuals().text_color())
+                    .fit_to_exact_size(Vec2::splat(16.0));
                 for dir in &self.subdirs {
-                    let button = egui::Button::selectable(false, format!("📁  {}", file_name(dir)))
+                    let button = egui::Button::image_and_text(folder.clone(), file_name(dir))
+                        .frame_when_inactive(false)
                         .truncate()
                         .min_size(row);
                     if ui
@@ -847,12 +957,12 @@ impl LeoView {
     fn grid_view(&mut self, ui: &mut Ui) {
         if let Some(err) = &self.dir_error {
             let color = ui.visuals().error_fg_color;
-            empty_state(ui, "⚠", err, color);
+            empty_state(ui, WARNING_ICON, err, color);
             return;
         }
         if self.images.is_empty() {
             let color = ui.visuals().weak_text_color();
-            empty_state(ui, "🖼", "No images in this folder", color);
+            empty_state(ui, IMAGE_ICON, "No images in this folder", color);
             return;
         }
 
@@ -865,9 +975,16 @@ impl LeoView {
             .collect();
 
         let mut clicked = None;
+        let keys_free =
+            !self.show_about && self.error.is_none() && !egui::Popup::is_any_open(ui.ctx());
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show_viewport(ui, |ui, viewport| {
+                if keys_free && let Some(pages) = page_key_step(ui.ctx()) {
+                    // One screen per press, keeping a row's worth of overlap.
+                    let page = (viewport.height() - target_height).max(viewport.height() * 0.5);
+                    ui.scroll_with_delta(vec2(0.0, -pages * page));
+                }
                 let width = ui.available_width();
                 let (rows, total_height) = justify(&aspects, width, target_height, GRID_SPACING);
                 ui.set_min_size(vec2(width, total_height));
@@ -948,13 +1065,8 @@ impl LeoView {
             }
             Some(Tex::Failed(_)) => {
                 painter.rect_filled(rect, CornerRadius::same(THUMB_RADIUS), placeholder);
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "⚠",
-                    FontId::proportional((rect.height() * 0.25).clamp(14.0, 32.0)),
-                    warn,
-                );
+                let size = (rect.height() * 0.25).clamp(14.0, 32.0);
+                paint_icon(ui, rect, WARNING_ICON, size, warn);
             }
             _ => {
                 painter.rect_filled(rect, CornerRadius::same(THUMB_RADIUS), placeholder);
@@ -964,23 +1076,24 @@ impl LeoView {
 
     fn image_view(&mut self, ui: &mut Ui, idx: usize) {
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, Sense::click());
+        self.viewer_size = Some(rect.size());
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
         if response.double_clicked() {
             self.select(None);
             return;
         }
-        self.scroll_to_step(ui, rect);
-        let Some(idx) = self.selected.filter(|&i| i == idx) else {
-            return; // selection changed this frame, draw it next frame
-        };
 
-        let area = rect.shrink(12.0);
+        let area = rect.shrink(VIEW_MARGIN);
         let path = &self.images[idx];
         match self.fulls.get(path) {
             Some(Tex::Ready(tex)) => {
-                // At most 1:1 with physical pixels, so small images stay sharp on HiDPI.
-                let max_scale = 1.0 / ui.ctx().pixels_per_point();
-                egui::Image::from_texture(tex).paint_at(ui, fit(tex.size_vec2(), area, max_scale));
+                let tex = tex.clone();
+                self.zoom_and_pan(ui, &response, tex.size_vec2());
+                let ppp = ui.ctx().pixels_per_point();
+                let fit = fit_zoom(tex.size_vec2(), rect.size(), ppp);
+                let size = tex.size_vec2() * self.view.zoom(fit) / ppp;
+                let image = Rect::from_center_size(rect.center() + self.view.pan, size);
+                egui::Image::from_texture(&tex).paint_at(ui, image);
             }
             Some(Tex::Failed(e)) => {
                 let msg = format!("Could not load {}\n{e}", file_name(path));
@@ -1002,6 +1115,106 @@ impl LeoView {
                     .size(32.0)
                     .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(32.0)));
             }
+        }
+    }
+
+    /// Mouse wheel / pinch zooms at the pointer, dragging moves the image.
+    fn zoom_and_pan(&mut self, ui: &Ui, response: &egui::Response, image: Vec2) {
+        let rect = response.rect;
+        let ppp = ui.ctx().pixels_per_point();
+        let fit = fit_zoom(image, rect.size(), ppp);
+
+        if let Some(pointer) = response.hover_pos() {
+            let pinch: f32 = ui.input(|i| {
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::Zoom(factor) => *factor,
+                        _ => 1.0,
+                    })
+                    .product()
+            });
+            let factor = ZOOM_STEP.powf(wheel_notches(ui)) * pinch;
+            if factor != 1.0 {
+                let zoom = self.view.zoom(fit) * factor;
+                self.view.zoom_to(zoom, fit, pointer - rect.center());
+            }
+        }
+        if response.dragged() {
+            self.view.pan += response.drag_delta();
+        }
+        let size = image * self.view.zoom(fit) / ppp;
+        self.view.clamp_pan(size, rect.size());
+
+        // Grab cursor when there is something to move.
+        if size.x > rect.width() + 0.5 || size.y > rect.height() + 0.5 {
+            if response.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            } else if response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+        }
+    }
+
+    /// Toolbar zoom controls of the image view: - slider + Fit 100%.
+    fn zoom_controls(&mut self, ui: &mut Ui, index: usize) {
+        let Some(Tex::Ready(tex)) = self.fulls.get(&self.images[index]) else {
+            return;
+        };
+        let image = tex.size_vec2();
+        let Some(view) = self.viewer_size else {
+            return;
+        };
+        let fit = fit_zoom(image, view, ui.ctx().pixels_per_point());
+        let zoom = self.view.zoom(fit);
+        let min = min_zoom(fit);
+
+        ui.separator();
+        if ui
+            .add_enabled(zoom > min * 1.001, egui::Button::new("−"))
+            .on_hover_text("Zoom out (mouse wheel down)")
+            .clicked()
+        {
+            self.view.zoom_to(zoom / ZOOM_STEP, fit, Vec2::ZERO);
+        }
+        let mut percent = zoom * 100.0;
+        let slider = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = 100.0;
+                ui.add(
+                    egui::Slider::new(&mut percent, min * 100.0..=MAX_ZOOM * 100.0)
+                        .logarithmic(true)
+                        .suffix("%")
+                        // Rounds only the shown number: rounding the value
+                        // would leave "Fit" on the first frame.
+                        .custom_formatter(|value, _| format!("{value:.0}")),
+                )
+            })
+            .inner
+            .on_hover_text("Zoom");
+        if slider.changed() {
+            self.view.zoom_to(percent / 100.0, fit, Vec2::ZERO);
+        }
+        if ui
+            .add_enabled(zoom < MAX_ZOOM * 0.999, egui::Button::new("+"))
+            .on_hover_text("Zoom in (mouse wheel up)")
+            .clicked()
+        {
+            self.view.zoom_to(zoom * ZOOM_STEP, fit, Vec2::ZERO);
+        }
+        if ui
+            .add(egui::Button::new("Fit").selected(self.view.zoom.is_none()))
+            .on_hover_text("Fit to window")
+            .clicked()
+        {
+            self.view = ZoomPan::default();
+        }
+        if ui
+            .add(egui::Button::new("100%").selected((zoom - 1.0).abs() < 1e-4))
+            .on_hover_text("Actual size: one image pixel per screen pixel")
+            .clicked()
+        {
+            self.view.zoom_to(1.0, fit, Vec2::ZERO);
         }
     }
 
@@ -1347,36 +1560,118 @@ fn copy_start_directory<'a>(remembered: Option<&'a Path>, current: &'a Path) -> 
     remembered.filter(|path| path.is_dir()).unwrap_or(current)
 }
 
+#[derive(Debug, PartialEq)]
+enum CopyOutcome {
+    Copied(PathBuf),
+    /// A file with that name and the same content is already in the folder.
+    AlreadyThere(PathBuf),
+}
+
 /// Create a new copy without ever overwriting an existing file or the source.
-fn copy_image_to(source: &Path, folder: &Path) -> std::io::Result<PathBuf> {
+/// An existing file with identical content counts as already copied; one with
+/// different content is an `AlreadyExists` error.
+fn copy_image_to(source: &Path, folder: &Path) -> std::io::Result<CopyOutcome> {
     let name = source.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "Image has no file name")
     })?;
     let destination = folder.join(name);
     let mut input = std::fs::File::open(source)?;
-    let mut output = std::fs::OpenOptions::new()
+    let output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&destination)
-        .map_err(|error| {
-            std::io::Error::new(error.kind(), format!("{}: {error}", destination.display()))
-        })?;
+        .open(&destination);
+    let mut output = match output {
+        Ok(output) => output,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                && same_content(source, &destination).unwrap_or(false) =>
+        {
+            return Ok(CopyOutcome::AlreadyThere(destination));
+        }
+        Err(error) => {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("{}: {error}", destination.display()),
+            ));
+        }
+    };
     let result = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
     drop(output);
     if let Err(error) = result {
         let _ = std::fs::remove_file(&destination);
         return Err(error);
     }
-    Ok(destination)
+    Ok(CopyOutcome::Copied(destination))
 }
 
-/// Consume viewer arrows even when a toolbar button owns keyboard focus.
+/// Byte-for-byte comparison (sizes first, so differing files are cheap).
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let mut a = std::io::BufReader::new(std::fs::File::open(a)?);
+    let mut b = std::io::BufReader::new(std::fs::File::open(b)?);
+    let (mut buf_a, mut buf_b) = ([0u8; 64 * 1024], [0u8; 64 * 1024]);
+    loop {
+        let n = a.read(&mut buf_a)?;
+        if n == 0 {
+            return Ok(b.read(&mut buf_b[..1])? == 0);
+        }
+        b.read_exact(&mut buf_b[..n])?;
+        if buf_a[..n] != buf_b[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Mouse wheel movement this frame, in notches (lines); positive = wheel up.
+///
+/// Raw wheel events, not egui's smoothed scroll delta: that spreads a notch
+/// over several frames and is in points (40 per notch), which made single
+/// notches get lost.
+fn wheel_notches(ui: &Ui) -> f32 {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => {
+                    let d = delta.x + delta.y;
+                    match unit {
+                        egui::MouseWheelUnit::Point => d / SCROLL_STEP_POINTS,
+                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => d,
+                    }
+                }
+                _ => 0.0,
+            })
+            .sum()
+    })
+}
+
+/// Consume viewer arrows and Page Up/Down even when a toolbar button owns keyboard focus.
 fn image_arrow_step(ctx: &egui::Context) -> Option<isize> {
     ctx.input_mut(|input| {
-        if input.consume_key(egui::Modifiers::NONE, Key::ArrowRight) {
+        if input.consume_key(egui::Modifiers::NONE, Key::ArrowRight)
+            || input.consume_key(egui::Modifiers::NONE, Key::PageDown)
+        {
             Some(1)
-        } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+        } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowLeft)
+            || input.consume_key(egui::Modifiers::NONE, Key::PageUp)
+        {
             Some(-1)
+        } else {
+            None
+        }
+    })
+}
+
+/// Page Up/Down in the folder view: -1.0 for a page up, 1.0 for a page down.
+fn page_key_step(ctx: &egui::Context) -> Option<f32> {
+    ctx.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::NONE, Key::PageDown) {
+            Some(1.0)
+        } else if input.consume_key(egui::Modifiers::NONE, Key::PageUp) {
+            Some(-1.0)
         } else {
             None
         }
@@ -1439,10 +1734,32 @@ fn icon_scale(ui: &Ui) -> f32 {
     ui.data(|d| d.get_temp(icon_scale_id())).unwrap_or(1.0)
 }
 
-fn icon_button_widget(ui: &Ui, icon: &str) -> egui::Button<'static> {
-    let scale = icon_scale(ui);
-    egui::Button::new(RichText::new(icon.to_owned()).size(14.0 * scale))
-        .min_size(ICON_BUTTON * scale)
+/// A button with a small SVG `icon` before `text`, tinted like the button's text.
+fn icon_text_button_widget<'a>(
+    ui: &Ui,
+    icon: egui::ImageSource<'a>,
+    text: impl Into<egui::WidgetText>,
+    selected: bool,
+) -> egui::Button<'a> {
+    let color = if selected {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    let image = egui::Image::new(icon)
+        .tint(color)
+        .fit_to_exact_size(Vec2::splat(16.0));
+    egui::Button::image_and_text(image, text).selected(selected)
+}
+
+fn icon_text_button(
+    ui: &mut Ui,
+    icon: egui::ImageSource,
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let button = icon_text_button_widget(ui, icon, text, selected);
+    ui.add(button)
 }
 
 /// A fixed-size button showing an SVG `icon`, tinted to the button's text color.
@@ -1506,39 +1823,61 @@ fn theme_buttons(ui: &mut Ui) {
     ui.ctx().set_theme(preference);
 }
 
-/// A fixed-size button with a centered icon glyph.
-fn icon_button(ui: &mut Ui, icon: &str, enabled: bool, tooltip: &str) -> egui::Response {
-    let button = icon_button_widget(ui, icon);
-    ui.add_enabled(enabled, button).on_hover_text(tooltip)
+/// A fixed-size button with a centered SVG icon; a disabled one is drawn faded.
+fn icon_button(
+    ui: &mut Ui,
+    icon: egui::ImageSource,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    ui.scope(|ui| {
+        if !enabled {
+            // Also fades the icon painted below, like the button frame.
+            ui.disable();
+        }
+        svg_button(ui, icon, tooltip)
+    })
+    .inner
 }
 
-/// Like [`Ui::put`], but the widget can be disabled.
-fn put_enabled(
+/// [`icon_button`] filling `rect`.
+fn put_icon_button(
     ui: &mut Ui,
     rect: Rect,
+    icon: egui::ImageSource,
     enabled: bool,
-    widget: impl egui::Widget,
+    tooltip: &str,
 ) -> egui::Response {
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(rect)
             .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
-        |ui| ui.add_enabled(enabled, widget),
+        |ui| icon_button(ui, icon, enabled, tooltip),
     )
     .inner
 }
 
-fn empty_state(ui: &mut Ui, icon: &str, text: &str, color: Color32) {
-    ui.with_layout(
-        Layout::centered_and_justified(egui::Direction::TopDown),
-        |ui| {
-            ui.label(
-                RichText::new(format!("{icon}\n\n{text}"))
-                    .size(15.0)
-                    .color(color),
-            );
-        },
+/// A large `icon` with `text` below it, centered in the remaining space.
+fn empty_state(ui: &mut Ui, icon: egui::ImageSource, text: &str, color: Color32) {
+    const ICON_SIZE: f32 = 40.0;
+    const GAP: f32 = 12.0;
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let mut job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat::simple(FontId::proportional(15.0), color),
     );
+    job.wrap.max_width = (rect.width() - 32.0).max(0.0);
+    job.halign = Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let top = rect.center().y - (ICON_SIZE + GAP + galley.size().y) / 2.0;
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.center().x, top + ICON_SIZE / 2.0),
+        Vec2::splat(ICON_SIZE),
+    );
+    paint_icon(ui, icon_rect, icon, ICON_SIZE, color);
+    ui.painter()
+        .galley(pos2(rect.center().x, top + ICON_SIZE + GAP), galley, color);
 }
 
 fn count_label(n: usize, noun: &str) -> String {
@@ -1661,8 +2000,16 @@ mod tests {
         std::fs::create_dir_all(root.join("destination")).unwrap();
         let source = root.join("image.png");
         std::fs::write(&source, b"image content").unwrap();
-        let destination = copy_image_to(&source, &root.join("destination")).unwrap();
+        let CopyOutcome::Copied(destination) =
+            copy_image_to(&source, &root.join("destination")).unwrap()
+        else {
+            panic!("first copy should copy");
+        };
         assert_eq!(std::fs::read(&destination).unwrap(), b"image content");
+        assert_eq!(
+            copy_image_to(&source, &root.join("destination")).unwrap(),
+            CopyOutcome::AlreadyThere(destination.clone())
+        );
         std::fs::write(&destination, b"existing content").unwrap();
         assert_eq!(
             copy_image_to(&source, &root.join("destination"))
@@ -1670,9 +2017,10 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::AlreadyExists
         );
+        // Copying onto itself: same file, so already there, never truncated.
         assert_eq!(
-            copy_image_to(&source, &root).unwrap_err().kind(),
-            std::io::ErrorKind::AlreadyExists
+            copy_image_to(&source, &root).unwrap(),
+            CopyOutcome::AlreadyThere(source.clone())
         );
         assert_eq!(std::fs::read(&destination).unwrap(), b"existing content");
         assert_eq!(std::fs::read(&source).unwrap(), b"image content");
@@ -1681,10 +2029,52 @@ mod tests {
     }
 
     #[test]
+    fn zoom_keeps_the_point_under_the_pointer_and_pan_stays_in_bounds() {
+        // 4000 x 2000 image in a 1024 x 524 view at 1 pixel per point.
+        let image = vec2(4000.0, 2000.0);
+        let view = vec2(1024.0, 524.0);
+        let fit = fit_zoom(image, view, 1.0);
+        assert_eq!(fit, 0.25);
+        // Small images are not enlarged when fitted.
+        assert_eq!(fit_zoom(vec2(100.0, 50.0), view, 1.0), 1.0);
+        assert_eq!(fit_zoom(vec2(100.0, 50.0), view, 2.0), 1.0);
+
+        let mut zp = ZoomPan::default();
+        assert_eq!(zp.zoom(fit), fit);
+        // The image point under the pointer stays put while zooming.
+        let anchor = vec2(200.0, -100.0);
+        let point_before = (anchor - zp.pan) / zp.zoom(fit);
+        zp.zoom_to(1.0, fit, anchor);
+        assert_eq!(zp.zoom, Some(1.0));
+        assert_eq!((anchor - zp.pan) / 1.0, point_before);
+
+        // Larger than the view: panning stops at the image edges.
+        zp.pan = vec2(10_000.0, -10_000.0);
+        zp.clamp_pan(image, view);
+        assert_eq!(zp.pan, vec2(1488.0, -738.0));
+        // Smaller than the view: centered.
+        zp.clamp_pan(vec2(500.0, 200.0), view);
+        assert_eq!(zp.pan, Vec2::ZERO);
+
+        // Zoom is limited to the slider range.
+        zp.zoom_to(100.0, fit, Vec2::ZERO);
+        assert_eq!(zp.zoom, Some(MAX_ZOOM));
+        zp.zoom_to(0.0001, fit, Vec2::ZERO);
+        assert_eq!(zp.zoom, Some(MIN_ZOOM));
+        // Huge images can still be fitted below the 5% minimum.
+        assert_eq!(min_zoom(0.01), 0.01);
+    }
+
+    #[test]
     fn viewer_arrows_work_with_toolbar_focus() {
         let ctx = egui::Context::default();
         let button = egui::Id::unique("toolbar-button");
-        for (key, expected) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+        for (key, expected) in [
+            (Key::ArrowRight, 1),
+            (Key::ArrowLeft, -1),
+            (Key::PageDown, 1),
+            (Key::PageUp, -1),
+        ] {
             ctx.memory_mut(|memory| memory.request_focus(button));
             let input = egui::RawInput {
                 events: vec![egui::Event::Key {

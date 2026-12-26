@@ -43,6 +43,15 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
 
+      - name: Check the tag matches Cargo.toml
+        if: env.TAG != ''
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [[ ${TAG#v} != "$cargo_version" ]]; then
+            echo "::error::Tag $TAG does not match version $cargo_version in Cargo.toml. Bump Cargo.toml (and Cargo.lock) first."
+            exit 1
+          fi
+
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 

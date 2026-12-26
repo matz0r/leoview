@@ -10,6 +10,13 @@ Open a picture and click the trash button or press **Del** to move it to the
 system recycle bin. The next picture is selected (or the previous one when
 deleting the last picture). Files can be restored from the recycle bin.
 
+**Copy to…** in the toolbar copies the open picture into a folder you pick.
+After that, press **C** to copy pictures straight into the same folder without
+the dialog. The folder is remembered between starts; if none is set yet (or it
+no longer exists), **C** opens the folder picker first. Existing files are never
+overwritten: if the folder already has the picture with identical content, the
+toolbar shows **Not copied (already there)** instead of an error.
+
 ## Download
 
 Prebuilt binaries for Linux and Windows are attached to each
@@ -61,12 +68,20 @@ install the new download once.
 - **Preview size** sets the thumbnail size in the grid.
 - Click a thumbnail to view the image; the strip at the bottom shows the
   neighbouring images.
+- In the image view, the mouse wheel zooms in and out at the pointer; drag
+  the zoomed image to move it around. The toolbar next to **Copy to…** has
+  **−**, a zoom slider and **+**, **Fit** (fit the image to the window, the
+  default for each image) and **100%** (one image pixel per screen pixel).
 
 | Key / action                | In the image view   | In the grid    |
 |-----------------------------|---------------------|----------------|
-| → / Space / mouse wheel down | next image          |                |
-| ← / mouse wheel up         | previous image      |                |
+| → / Space / Page Down       | next image          | scroll down one page |
+| ← / Page Up                 | previous image      | scroll up one page |
+| mouse wheel over the image  | zoom in / out       | scroll         |
+| mouse wheel over the strip  | previous / next image |              |
+| drag the image              | move the zoomed image |              |
 | Home / End                  | first / last image  |                |
+| C                           | copy to the last **Copy to…** folder | |
 | Esc / Backspace / double-click | back to the grid |                |
 | Backspace                   |                     | parent folder  |
 
@@ -92,7 +107,9 @@ last successful check and the newest version found are kept in
 
 The binary needs the glibc of the build machine or newer.
 
-To release, push a version tag, e.g. `git tag v0.3.0 && git push origin v0.3.0`.
+To release, bump `version` in `Cargo.toml` (and run `cargo check` so `Cargo.lock` follows),
+merge it, then push a matching tag, e.g. `git tag v0.3.0 && git push origin v0.3.0`.
+The release build fails if the tag and `Cargo.toml` disagree.
 GitHub Actions (`.github/workflows/release.yml`) builds the Linux and Windows
 packages and attaches them to the release. Without git: Actions → Release →
 Run workflow with a tag; with the tag left empty it only builds the packages as
