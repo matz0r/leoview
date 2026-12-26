@@ -40,3 +40,9 @@ opt-level = 3
 [profile.release]
 lto = true
 strip = "debuginfo"
+
+# Keep local build/test artifacts small. Tests inherit the dev profile.
+# For debugger sessions: CARGO_PROFILE_DEV_DEBUG=2 cargo build
+[profile.dev]
+debug = 0
+incremental = false

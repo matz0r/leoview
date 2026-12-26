@@ -75,7 +75,7 @@ Supported formats: JPEG, PNG, GIF, BMP, WebP, TIFF, ICO, TGA, QOI, PNM.
 ## Development
 
 ```bash
-cargo build --release   # -> target/release/leoview
+./build-local.sh   # -> target/release/leoview
 cargo test
 cargo test -- --ignored   # downloads the latest release, installs nothing
 ```
@@ -97,3 +97,26 @@ GitHub Actions (`.github/workflows/release.yml`) builds the Linux and Windows
 packages and attaches them to the release. Without git: Actions → Release →
 Run workflow with a tag; with the tag left empty it only builds the packages as
 workflow artifacts.
+
+## Local builds and disk usage
+
+On Linux (or a POSIX shell with the native Rust toolchain), use:
+
+```sh
+./build-local.sh
+./target/release/leoview
+```
+
+This builds a native release with the lockfile and keeps only the executable in
+`target/release/`. Its private temporary build directory is removed on success,
+failure or a handled interruption. Each invocation recompiles dependencies, so
+it trades build speed for disk space. Forced termination (SIGKILL) or power loss
+can leave `target/local-build.*` directories; remove those when no build is running.
+
+For frequent development, `cargo run`, `cargo build` and `cargo test` still cache
+artifacts. Dev/test builds disable debug symbols and incremental compilation to
+reduce their size. For debugging, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build`.
+Cargo keeps separate outputs for profiles, targets, dependency versions and
+compiler/settings changes; those cached outputs can accumulate across builds.
+Use `cargo clean` when done with development to remove them (including binaries
+under `target/`). Plain Cargo commands do not run the script's automatic cleanup.
