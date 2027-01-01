@@ -2,32 +2,37 @@
 
 ## Building
 
-- For a local native release build, use `./build-local.sh` from the project root.
-  The finished executable is `target/release/leoview` (`.exe` on Windows).
-- The script requires a POSIX shell and the native Rust toolchain, builds with
-  `--locked`, and removes its private temporary build directory on success,
-  failure, or a handled interruption. Each build recompiles dependencies.
-- Use ordinary Cargo commands for checks, tests, frequent development, or
-  cross-compilation. Run checks appropriate to the change; the local build script
-  does not run tests. Plain Cargo commands retain their build caches.
+- After each job, run the checks appropriate to the change, then run
+  `cargo build` from the project root and launch `./target/debug/leoview`
+  once the build succeeds. On Windows, use the corresponding `.exe`.
+- If Cargo or the native compiler is missing from PATH and the local toolchain
+  exists, run `. ./target/dev-tools/env` from the project root in the build
+  shell before running Cargo. On this workstation, if only the sibling
+  iksplorer checkout has the toolchain, load it with
+  `cd ../iksplorer && . ./target/dev-tools/env && cd ../leoview`.
+  Run Cargo from leoview so the executable stays in its local target directory.
+- Build a release only when the user explicitly requests one. For a requested
+  local native release, run `./build-local.sh` from the project root and launch
+  `./target/release/leoview` unless the user asks otherwise.
+- The release script requires a POSIX shell and the native Rust toolchain.
+  It builds with `--locked` and removes its private temporary build directory
+  on success, failure, or a handled interruption. It does not run tests.
 - Keep the space-saving `[profile.dev]` settings (`debug = 0`,
   `incremental = false`); tests inherit these defaults. If debug symbols are
   needed temporarily, use `CARGO_PROFILE_DEV_DEBUG=2 cargo build`.
 
 ## Disk usage
 
-These projects previously accumulated many gigabytes in `target/`, mostly
-compiled dependencies, debug information, and incremental caches. Different
-profiles, targets, compiler versions, and dependency/settings changes can leave
-multiple sets of artifacts. Prefer the cleanup-enabled script for finished local
-release builds to avoid retaining these caches.
-
-- After using ordinary Cargo commands, check `target/` size and clean disposable
-  build artifacts when they are no longer needed. Do not clean during an active
-  build or delete outputs still needed for the task.
-- `cargo clean` deletes everything in the target directory, including finished
-  executables and any packaged files there. Preserve needed binaries/packages
-  outside that directory before cleaning, and restore them afterward if needed.
+- Cargo shares intermediate artifacts in `../.cargo-build/` via
+  `.cargo/config.toml` (`build.build-dir`). Keep executables in each project's
+  own `target/debug/`. Leave project-specific optimization settings intact.
+- Preserve the shared cache, local debug outputs, and any `target/dev-tools/`
+  between jobs. Avoid routine `cargo clean` because it can affect all five
+  projects. Check disk usage with `du -sh ../.cargo-build target`.
+- The release script overrides `CARGO_BUILD_BUILD_DIR` so its temporary
+  intermediates are cleaned up independently of the shared cache.
+- Remove only verified disposable artifacts while no build is using them.
+  Preserve needed binaries and packages.
 - SIGKILL or power loss can leave `target/local-build.*` directories. Remove
   these only after verifying no build is using them.
 - Preserve source files, assets, lockfiles, installed applications, and unrelated

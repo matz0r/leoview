@@ -1,0 +1,3 @@
+# Share intermediate artifacts across sibling projects, keeping executables local.
+[build]
+build-dir = "../.cargo-build"

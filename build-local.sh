@@ -15,7 +15,8 @@ trap 'exit 129' HUP
 host=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$host" ] || { echo "Cannot determine Rust host target" >&2; exit 1; }
 # Explicit paths and host keep user Cargo target overrides out of this build.
-cargo build --locked --release --bin leoview --target "$host" --target-dir "$build_dir"
+# Keep release intermediates inside the directory removed by the trap.
+CARGO_BUILD_BUILD_DIR="$build_dir" cargo build --locked --release --bin leoview --target "$host" --target-dir "$build_dir"
 suffix=
 case "$host" in *-windows-*) suffix=.exe ;; esac
 # Rename on the same filesystem also permits replacing a running Linux binary.
